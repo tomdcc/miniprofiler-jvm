@@ -191,7 +191,7 @@
     {
       "description": "glassfish4 scenario image — pin to major 4",
       "matchDatasources": ["docker"],
-      "matchPackageNames": ["glassfish"],
+      "matchPackageNames": ["ghcr.io/tomdcc/miniprofiler-glassfish4"],
       "allowedVersions": "<5"
     },
     {
