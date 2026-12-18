@@ -195,6 +195,13 @@
       "allowedVersions": "<5"
     },
     {
+      "description": "glassfish4 scenario image base — keep on JDK 8, the JDK GlassFish 4.1 targets",
+      "matchDatasources": ["docker"],
+      "matchFileNames": ["scenario-test/glassfish4/docker/Dockerfile"],
+      "matchPackageNames": ["eclipse-temurin"],
+      "allowedVersions": "<9"
+    },
+    {
       "description": "glassfish7 scenario image — pin to 7.0.x; 7.1 raises JDK floor to 17 and we test against JDK 11",
       "matchDatasources": ["docker"],
       "matchPackageNames": ["ghcr.io/eclipse-ee4j/glassfish"],
