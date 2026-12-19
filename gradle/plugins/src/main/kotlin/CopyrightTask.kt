@@ -23,6 +23,7 @@ import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.TaskAction
 import org.gradle.api.tasks.options.Option
@@ -38,6 +39,12 @@ import javax.inject.Inject
  * Scans tracked files under [scanDirectory] for a `Copyright YYYY[-YYYY] the original author or
  * authors` header and computes the correct end year from git history. Subclasses decide what to do
  * when a year is out of date: [UpdateCopyrightTask] rewrites the file, [VerifyCopyrightTask] fails.
+ *
+ * By default only the end year is compared; the start year is kept as written. A file's start year
+ * is fixed when it is created, whereas the start year git history suggests depends on how
+ * `git log --follow` chooses among renames, and that changes between git versions (git 2.56
+ * reworked it for non-linear history and began following some files into unrelated ones). Set
+ * [includeStartYear] to also recompute start years, and review the result.
  *
  * Files whose path lies inside any entry of [excludedDirectories] are ignored, which lets the root
  * project's task skip everything owned by subprojects (each of which registers its own task).
@@ -73,6 +80,13 @@ abstract class CopyrightTask : DefaultTask() {
      *  isn't reachable. */
     @get:Internal
     abstract val upperBoundOnly: Property<Boolean>
+
+    /** When true, the start year is also compared with (and, when updating, replaced by) the year
+     *  of the file's first substantive commit as found by `git log --follow`. Off by default
+     *  because that year depends on git's rename heuristics, which vary between git versions.
+     *  Ignored when [upperBoundOnly] is set. */
+    @get:Internal
+    abstract val includeStartYear: Property<Boolean>
 
     @get:Inject
     protected abstract val workerExecutor: WorkerExecutor
@@ -160,7 +174,8 @@ abstract class CopyrightTask : DefaultTask() {
                 continue
             }
             val (firstYear, lastYear) = content.split(',').let { it[0].toInt() to it[1].toInt() }
-            val driftedStart = !lenient && firstYear != candidate.start
+            val checkStart = !lenient && includeStartYear.getOrElse(false)
+            val driftedStart = checkStart && firstYear != candidate.start
             // In strict mode the end year must match exactly. In lenient mode (shallow CI clones)
             // we only flag headers that are *behind* the most recent commit — claiming a later
             // year than git can see is permitted because git can't see far enough to refute it.
@@ -169,8 +184,9 @@ abstract class CopyrightTask : DefaultTask() {
                 upToDate += candidate.relative
                 continue
             }
-            val newStart = if (lenient) candidate.start else firstYear
             val newEnd = if (lenient) maxOf(lastYear, candidate.currentEnd) else lastYear
+            // A kept start year can't be later than the end year.
+            val newStart = if (checkStart) firstYear else minOf(candidate.start, newEnd)
             val replacement = formatReplacement(newStart, newEnd)
             val updatedText = candidate.original.replaceRange(candidate.matchRange, replacement)
             outOfDate += "${candidate.relative}: ${candidate.matchText} -> $replacement"
@@ -243,6 +259,15 @@ abstract class UpdateCopyrightTask : CopyrightTask() {
         upperBoundOnly.set(value)
     }
 
+    @Option(
+        option = "include-start-year",
+        description = "Also replace the start year with the year of the file's first substantive " +
+            "commit. That year depends on git's rename detection, so review the changes.",
+    )
+    fun setIncludeStartYearOption(value: Boolean) {
+        includeStartYear.set(value)
+    }
+
     override fun onOutOfDate(file: File, updatedText: String) {
         if (!preview) {
             file.writeText(updatedText, Charsets.UTF_8)
@@ -269,6 +294,11 @@ abstract class VerifyCopyrightTask : CopyrightTask() {
     @get:OutputFile
     abstract val markerFile: RegularFileProperty
 
+    /** An input here, so a passing end-year-only run doesn't leave a start-year check up to date. */
+    @get:Input
+    @get:Optional
+    abstract override val includeStartYear: Property<Boolean>
+
     @Option(
         option = "upper-bound-only",
         description = "Only validate the end (last) year; skip first-year checks. " +
@@ -276,6 +306,15 @@ abstract class VerifyCopyrightTask : CopyrightTask() {
     )
     fun setUpperBoundOnlyOption(value: Boolean) {
         upperBoundOnly.set(value)
+    }
+
+    @Option(
+        option = "include-start-year",
+        description = "Also check the start year against the file's first substantive commit. " +
+            "That year depends on git's rename detection, which varies between git versions.",
+    )
+    fun setIncludeStartYearOption(value: Boolean) {
+        includeStartYear.set(value)
     }
 
     override fun onOutOfDate(file: File, updatedText: String) {
@@ -374,13 +413,14 @@ internal object CopyrightGit {
             }
             val year = currentYear ?: continue
             if (currentTrivial) continue
-            // A copy (C) means this file was created by copying from another file. Everything
-            // after this point in `git log --follow` is the history of that other file, not ours.
-            if (line.startsWith("C")) break
             // Skip pure renames (R100) where the file's content did not change.
             if (line.startsWith("R100\t")) continue
             if (lastYear == null) lastYear = year
             firstYear = year
+            // A copy (C) means this file was created by copying from another file, so this commit
+            // is the file's first; everything after it in `git log --follow` is the history of
+            // that other file, not ours.
+            if (line.startsWith("C")) break
         }
         return if (lastYear != null && firstYear != null) firstYear to lastYear else null
     }
